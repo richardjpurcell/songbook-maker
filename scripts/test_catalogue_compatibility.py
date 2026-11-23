@@ -27,12 +27,21 @@ def exercise():
         for folder in ('scripts', 'data/metadata', 'data/song_sheets', 'output', 'config'):
             (root / folder).mkdir(parents=True)
         (root / 'data/metadata/songs.csv').write_bytes(source_catalogue.read_bytes())
+        source_history = ROOT / 'data/metadata/song_history.csv'
+        if source_history.exists():
+            shutil.copyfile(source_history, root / 'data/metadata/song_history.csv')
+        replacements = ROOT / 'data/metadata/song_replacements.csv'
+        if replacements.exists():
+            shutil.copyfile(replacements, root / 'data/metadata/song_replacements.csv')
         shutil.copyfile(ROOT / 'scripts/build_songbook.py', root / 'scripts/build_songbook.py')
         config = ROOT / 'config/songbook.json'
         if config.is_file():
             shutil.copyfile(config, root / 'config/songbook.json')
         filenames = {r['source_pdf'] for r in rows if r['status'].strip() == 'include'}
         filenames.add('Stand My Ground.pdf')  # original Step 73 guard
+        if replacements.exists():
+            with replacements.open(newline='', encoding='utf-8-sig') as source:
+                filenames.update(record['old_source_pdf'] for record in csv.DictReader(source))
         for name in filenames:
             if not name:
                 continue
@@ -48,10 +57,16 @@ def exercise():
             assert chart_count == expected_curated, (chart_count, expected_curated)
             assert 'Jubilee Road Songbook' in pdf[0].get_text()
             alpha = next(page-1 for level, name, page in toc if name == 'Alphabetical Index')
+            history_start = next(page-1 for level, name, page in toc if name == 'Change Log')
+            if source_history.exists():
+                assert 'SONGBOOK - CHANGE LOG' in pdf[history_start].get_text()
             tocstart = next(page-1 for level, name, page in toc if name == 'Table of Contents')
             chart_starts = {page - 1 for level, name, page in toc if level == 2}
             assert tocstart == 2 and len(chart_starts) == expected_curated
-            targets = [link['page'] for page in list(pdf)[alpha:] for link in page.get_links()
+            assert history_start > alpha
+            if 'added_date' in rows[0]:
+                assert sum('Added Nov 16, 2026' in pdf[p].get_text() for p in chart_starts) > 0
+            targets = [link['page'] for page in list(pdf)[alpha:history_start] for link in page.get_links()
                        if link['kind'] == pymupdf.LINK_GOTO and link['page'] in chart_starts]
             assert len(targets) == expected_curated and set(targets) == chart_starts
         report = (root / 'output/build_report.txt').read_text()

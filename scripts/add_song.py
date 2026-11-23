@@ -6,9 +6,11 @@ Examples:
   python scripts/add_song.py --pdf "Song_Name_G.pdf" --title "Song Name" --key G --apply
 """
 import argparse
+import datetime as dt
 
 import pymupdf
 
+from song_replacements import load_replacements
 from song_catalogue import (KEY_PATTERN, SHEETS, checked_pdf_path,
                             load_catalogue, write_change)
 
@@ -35,6 +37,8 @@ def prepare(filename, title, key, artist=''):
     except Exception as exc:
         raise ValueError(f'Source PDF is not readable: {exc}') from exc
     original, fields, rows = load_catalogue()
+    if filename in {r['old_source_pdf'] for r in load_replacements()[1]}:
+        raise ValueError('Source is retired by a prior replacement; cannot re-register')
     if any((row['source_pdf'] or '').strip().casefold() == filename.casefold() for row in rows):
         raise ValueError('Source PDF already has a catalogue record (any status)')
     next_number = max(int(row['song_uid'].strip()[1:]) for row in rows) + 1
@@ -52,6 +56,8 @@ def prepare(filename, title, key, artist=''):
     new = {field: '' for field in fields}
     new.update(song_uid=uid, title=title, key=key, position=str(max(positions, default=0) + 1),
                source_pdf=filename, status='include')
+    if 'added_date' in fields:
+        new['added_date'] = dt.datetime.now().astimezone().date().isoformat()
     if 'toc_entry' in fields:
         new['toc_entry'] = title
     if 'artist' in fields:
@@ -86,6 +92,8 @@ def main():
     if duplicates:
         print('NOTE: Existing arrangement(s) with the same title: ' + ', '.join(duplicates))
         print('Separate arrangements are permitted; confirm the source PDF is distinct.')
+    if entry.get('added_date'):
+        print(f"Date added: {entry['added_date']}")
     print('Source PDF will not be modified or copied.')
     if args.check:
         print('PREVIEW ONLY: no files changed.')

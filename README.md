@@ -57,6 +57,14 @@ Replace `YOUR_SONG_UID` with the actual permanent UID from the catalogue. The pr
 
 Every successful add/remove operation creates a timestamped original CSV backup under `output/backups/` and a JSON audit under `output/`, including checksums. These files remain local and are ignored by Git. Both operations require an explicit `--check` or `--apply`; no flag means no change.
 
+### Date added and change log
+
+Each included chart displays its catalogue `added_date` at the right of the chart header. The field uses ISO `YYYY-MM-DD` internally and renders as a readable calendar date. New charts receive their actual local addition date when `add_song.py --apply` runs. Older collections may adopt an explicitly documented legacy baseline date; such a baseline is an assigned catalogue date, **not** evidence of an individually recorded addition event.
+
+A **Change Log** follows the alphabetical index. It lists only documented add/remove actions from `data/metadata/song_history.csv`, not baseline imports. The guarded add/remove utilities update the catalogue and history together, create timestamped local backups, and preserve all source PDFs. A removal means the arrangement is excluded from the generated book, not deleted from disk.
+
+A project-specific, guarded one-time migration (`scripts/initialize_song_dates.py`) is provided for the verified pre-history catalogue checkpoint. Review its documented constraints before using it; it refuses unexpected catalogue versions and repeated initialization. The general builder does not require that migration on newly created catalogues.
+
 The builder never puts a PDF associated with **any** `status=exclude` record into the **Unreviewed PDFs** section. A legacy duplicate also has a dedicated regression guard, and excluded source PDFs remain in local storage. A source with an active `include` record remains included even if a separate historical row also references and excludes that filename. Uncatalogued and review-held sources may still appear in Unreviewed PDFs; they are clearly identified, without inferring a musical key.
 
 The existing `scripts/sync_catalogue.py` remains available for broad folder inventory/synchronization. For intentional individual additions, prefer `add_song.py`: it verifies the supplied key and makes the operation explicit.
@@ -73,6 +81,21 @@ Edit `config/songbook.json` to customize the cover title or start a new major ve
 ```
 
 On a first build, the cover shows **Version 1.0** and the local machine's **Last updated** date. The builder records publication metadata in `output/publication_state.json`, which is deliberately **local and not tracked**. Each subsequent successful build compares a SHA-256 fingerprint of the catalogue, the actual included chart PDFs (including any unreviewed charts), the builder script and the optional configuration. If they have not changed, the version and date stay the same. If they change, the minor edition advances (`1.0`, `1.1`, `1.2`, ...), and the date becomes the local date of that successful build. Manually increasing `major_version` starts at `.0` again.
+
+For a deliberately grouped, already reviewed set of changes that belongs to an
+existing publication edition, the builder supports an explicit version lock:
+
+```bash
+python scripts/build_songbook.py --keep-version 1.5
+```
+
+Replace `1.5` with the **actual version in `output/publication_state.json`**.
+The command refuses a missing or different saved version. On success it updates
+the publication fingerprint and last-update date while retaining the existing
+major/minor version. Subsequent unchanged builds remain stable; a later changed
+build without this option increments normally. This option does **not** bypass
+catalogue backups or change-log recording, which are handled by the separate
+add/remove/replace utilities. Use it only after inspecting the catalogue changes.
 
 **Keep `output/publication_state.json` in your local backups** along with the catalogue and songbook. If that local file is lost or `output/` is cleared, the next build starts a fresh `1.0` publication sequence; it cannot infer a previous sequential edition from Git or the PDF. Backups/audits and generated PDFs are also local-only.
 
@@ -92,6 +115,8 @@ python scripts/test_new_pdf.py
 python scripts/test_catalogue_utilities.py
 python scripts/test_front_matter.py
 python scripts/test_catalogue_compatibility.py
+python scripts/test_date_migration.py
+python scripts/test_same_edition_removals.py
 ```
 
 The catalogue compatibility test reads the local catalogue **metadata** but generates replacement synthetic chart PDFs in a temporary directory; it never copies your original source PDFs. `output/build_report.txt` shows curated and unreviewed chart counts, front matter, contents and alphabetical page counts, link counts, skipped blank pages, conservative enlargements, and source-page rotations.
@@ -107,3 +132,27 @@ git diff --cached --name-only
 ```
 
 If `git ls-files '*.pdf'` prints any filenames, stop and investigate before committing or pushing.
+
+## Replace an existing arrangement with an updated source PDF
+
+For a revised chart that replaces an existing arrangement, retain its permanent
+`song_uid`, key, catalogue position and original `added_date`. Put the replacement
+PDF in `data/song_sheets/` and preview before applying:
+
+```bash
+python scripts/replace_song.py --uid S00001 --pdf "Replacement_Chart_G.pdf" --check
+python scripts/replace_song.py --uid S00001 --pdf "Replacement_Chart_G.pdf" --apply
+```
+
+A replacement is allowed only when the old and new PDFs have **identical
+extractable chart text** (to avoid accidentally overwriting a different
+arrangement). When they differ, review and add as a separate arrangement if
+appropriate. `--apply` updates the catalogue source filename and writes
+backups, an audit, and a dated record to `data/metadata/song_replacements.csv`.
+Both PDFs remain local and unchanged. The retired filename is excluded from
+Unreviewed PDFs and future catalogue synchronization. The PDF **Change Log**
+shows a `Replaced` event; the original song's `Added` date is preserved.
+
+The replacement register and `song_history.csv` are **metadata**, not PDFs; both
+should be committed along with catalogue changes after inspection. Never commit
+source sheets, generated books, or JSON audits.

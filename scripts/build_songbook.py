@@ -3,6 +3,7 @@
 Usage (from repository root): python scripts/build_songbook.py
 This never modifies PDFs or the catalogue.
 """
+import argparse
 import csv
 import datetime as dt
 import hashlib
@@ -23,6 +24,8 @@ OUTPUT = ROOT / 'output' / 'songbook.pdf'
 REPORT = ROOT / 'output' / 'build_report.txt'
 CONFIG = ROOT / 'config' / 'songbook.json'
 PUBLICATION_STATE = ROOT / 'output' / 'publication_state.json'
+HISTORY = ROOT / 'data' / 'metadata' / 'song_history.csv'
+REPLACEMENTS = ROOT / 'data' / 'metadata' / 'song_replacements.csv'
 FRONT_MATTER_PAGES = 2
 DEFAULT_TITLE = 'Jubilee Road Songbook'
 REPOSITORY_URL = 'https://github.com/richardjpurcell/songbook-maker'
@@ -248,11 +251,13 @@ def load_entries():
         if not (SHEETS / expected_pdf).is_file():
             raise ValueError(f'Excluded duplicate source missing: {expected_pdf}')
 
-    # Every intentional catalogue exclusion suppresses fallback into Unreviewed.
+    replacements = read_replacements()
+    retired_files = {event['old_source_pdf'] for event in replacements}
+    # Excluded and retired source files never fall back into Unreviewed.
     # If a PDF also has an included row, its included chart still takes priority.
     excluded_files = {r['source_pdf'].strip() for r in rows
                       if (r.get('status') or '').strip().lower() == 'exclude'
-                      and (r.get('source_pdf') or '').strip()}
+                      and (r.get('source_pdf') or '').strip()} | retired_files
 
     keys = []
     selected = []
@@ -289,7 +294,8 @@ def load_entries():
                 capo, shapes = '', ''
         item = {'title': title, 'key': key, 'file': filename, 'song_uid': uid, 'source_id': ident,
                 'status': status, 'row_index': n, 'position': row.get('position', ''),
-                'capo_fret': capo, 'chord_shapes_key': shapes}
+                'capo_fret': capo, 'chord_shapes_key': shapes,
+                'added_date': (row.get('added_date') or '').strip()}
         if status == 'include':
             if not filename:
                 item['status'] = 'placeholder'
@@ -372,6 +378,76 @@ def load_entries():
     return keys, groups, warnings, len(rows), excluded_files
 
 
+
+
+def read_replacements():
+    """Read replacements, which also retire prior sources from Unreviewed."""
+    if not REPLACEMENTS.exists():
+        return []
+    if REPLACEMENTS.is_symlink():
+        raise ValueError('Refusing symlinked replacement register')
+    fields = ['date', 'song_uid', 'title', 'key', 'old_source_pdf', 'new_source_pdf']
+    with REPLACEMENTS.open(newline='', encoding='utf-8-sig') as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames != fields:
+            raise ValueError('Invalid data/metadata/song_replacements.csv header')
+        records = list(reader)
+    retired = set()
+    for item in records:
+        if (set(item) != set(fields) or any(value is None for value in item.values()) or
+                not re.fullmatch(r'S\d{5,}', item['song_uid'])):
+            raise ValueError('Invalid source replacement record')
+        dt.date.fromisoformat(item['date'])
+        for part in ('old_source_pdf', 'new_source_pdf'):
+            name = item[part]
+            if (not name or Path(name).name != name or '/' in name or '\\' in name or
+                    Path(name).suffix.lower() != '.pdf'):
+                raise ValueError(f'Invalid source filename in replacement: {name!r}')
+        if item['old_source_pdf'] in retired or item['old_source_pdf'] == item['new_source_pdf']:
+            raise ValueError('Conflicting replacement source history')
+        retired.add(item['old_source_pdf'])
+    return records
+
+
+def read_history():
+    """Read actual add/remove action records for the publication log."""
+    if not HISTORY.exists():
+        return []
+    if HISTORY.is_symlink():
+        raise ValueError('Song history must not be a symlink')
+    with HISTORY.open(newline='', encoding='utf-8-sig') as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames != ['date', 'action', 'song_uid', 'title', 'key']:
+            raise ValueError('Invalid data/metadata/song_history.csv header')
+        events = list(reader)
+    for event in events:
+        if (set(event) != {'date', 'action', 'song_uid', 'title', 'key'} or
+                any(v is None for v in event.values()) or
+                event['action'] not in ('added', 'removed') or
+                not re.fullmatch(r'S\d{5,}', event['song_uid'])):
+            raise ValueError('Invalid song history event')
+        dt.date.fromisoformat(event['date'])
+    return events
+
+
+def format_added_date(event_date):
+    """Local recorded calendar date, independent of PDF generation date."""
+    return dt.date.fromisoformat(event_date).strftime('%b %d, %Y')
+
+
+def plan_history_pages(events):
+    """Paginate newest-first dated add/remove events after the title index."""
+    pages = [[]]
+    y = 153
+    for event in reversed(events):
+        if y + 22 > 715:
+            pages.append([])
+            y = 153
+        pages[-1].append((event, y))
+        y += 22
+    return pages
+
+
 def plan_toc(keys, groups):
     """Determine TOC pagination before attaching chart pages."""
     planned = [[]]
@@ -441,7 +517,7 @@ def load_publication_config():
     return settings
 
 
-def prepare_publication_state(settings, groups):
+def prepare_publication_state(settings, groups, keep_version=None):
     """Edition changes only if the assembled inputs change.
 
     Inputs include catalogue bytes, current builder, optional title configuration,
@@ -452,6 +528,8 @@ def prepare_publication_state(settings, groups):
     digest = hashlib.sha256()
     for label, data in (('builder', Path(__file__).read_bytes()),
                         ('catalogue', CATALOGUE.read_bytes()),
+                        ('history', HISTORY.read_bytes() if HISTORY.exists() else b''),
+                        ('replacements', REPLACEMENTS.read_bytes() if REPLACEMENTS.exists() else b''),
                         ('config', CONFIG.read_bytes() if CONFIG.exists() else b'')):
         digest.update(label.encode() + b'\0' + len(data).to_bytes(8, 'big') + data)
     files = sorted({s['file'] for items in groups.values() for s in items
@@ -473,8 +551,23 @@ def prepare_publication_state(settings, groups):
                 not re.fullmatch(r'[a-f0-9]{64}', str(previous.get('fingerprint', ''))) or
                 not re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(previous.get('last_updated', '')))):
             raise ValueError('Invalid output/publication_state.json; preserve or restore from backup')
+    if keep_version is not None:
+        # Explicit same-edition builds are only permitted against a previously
+        # recorded matching version. Do not silently reset or decrement editions.
+        if not re.fullmatch(r'[1-9]\d*\.(?:0|[1-9]\d*)', keep_version):
+            raise ValueError('--keep-version must be an existing MAJOR.MINOR version, e.g. 1.5')
+        if (previous is None or
+                previous['major_version'] != settings['major_version'] or
+                publication_version(previous) != keep_version):
+            actual = publication_version(previous) if previous else '(no saved version)'
+            raise ValueError(f'Cannot keep version {keep_version}: saved version is {actual}')
     if previous and previous['major_version'] == settings['major_version'] and previous['fingerprint'] == fingerprint:
         return previous
+    if keep_version is not None:
+        # Refresh the fingerprint and date so an unchanged subsequent build
+        # remains stable. The edition number is intentionally unchanged.
+        return {**previous, 'fingerprint': fingerprint,
+                'last_updated': dt.date.today().isoformat()}
     if previous and previous['major_version'] == settings['major_version']:
         revision = previous['revision'] + 1
     else:
@@ -515,8 +608,6 @@ def title_page(doc, settings, state, toc_start):
     page.insert_text((LEFT, 312), trim(settings['title'], RIGHT - LEFT, 32, 'hebo'),
                      fontsize=32, fontname='hebo', color=INK)
     page.draw_line((LEFT, 345), (LEFT + 126, 345), color=LINK, width=2.2)
-    page.insert_text((LEFT, 386), 'Arrangements for playing, singing and practice',
-                     fontsize=12, color=MUTED)
     page.insert_text((LEFT, 565), f'Version {publication_version(state)}',
                      fontsize=12, fontname='hebo', color=INK)
     updated = dt.date.fromisoformat(state['last_updated']).strftime('%B %d, %Y')
@@ -529,42 +620,39 @@ def title_page(doc, settings, state, toc_start):
 def guide_page(doc, settings, toc_start):
     page = doc.new_page(width=PAGE.width, height=PAGE.height)
     heading(page, 'ABOUT THIS SONGBOOK')
-    page.insert_text((LEFT, 124), 'How to use this songbook', fontname='hebo', fontsize=21, color=INK)
-    page.insert_text((LEFT, 158), 'A collection of individual song charts and arrangements,', fontsize=11, color=INK)
-    page.insert_text((LEFT, 175), 'organized for easy reference while playing or practicing.', fontsize=11, color=INK)
 
     def subsection(y, label, sentences):
         page.insert_text((LEFT, y), label, fontname='hebo', fontsize=11, color=INK)
         for offset, sentence in enumerate(sentences, 1):
             page.insert_text((LEFT + 12, y + offset * 18), printable(sentence), fontsize=10.5, color=INK)
 
-    subsection(216, 'FIND AN ARRANGEMENT', [
+    subsection(146, 'FIND AN ARRANGEMENT', [
         'Key Contents groups charts by musical key.',
         'Alphabetical Index lists charts by song title, ignoring leading articles.',
         'Both indexes are clickable and jump directly to the selected chart.',
     ])
-    subsection(318, 'NAVIGATE AND COMPARE', [
+    subsection(250, 'NAVIGATE AND COMPARE', [
         'Each chart page links back to Key Contents and Alphabetical Index.',
         'Different arrangements of the same song may appear separately.',
     ])
-    subsection(402, 'SOURCE PDF FILES', [
+    subsection(334, 'SOURCE PDF FILES', [
         'Preferred filename format (underscores separate words):',
     ])
-    page.draw_rect(pymupdf.Rect(LEFT + 11, 438, RIGHT, 476),
+    page.draw_rect(pymupdf.Rect(LEFT + 11, 370, RIGHT, 408),
                    color=(0.82, 0.85, 0.88), fill=(0.96, 0.97, 0.98), width=.6)
-    page.insert_text((LEFT + 24, 462), 'Song_Title_Optional_Version_Key.pdf',
+    page.insert_text((LEFT + 24, 394), 'Song_Title_Optional_Version_Key.pdf',
                      fontname='cour', fontsize=10.5, color=INK)
-    page.insert_text((LEFT + 12, 502), 'Example: Midnight_Special_Regular_Chorus_G.pdf',
+    page.insert_text((LEFT + 12, 434), 'Example: Midnight_Special_Regular_Chorus_G.pdf',
                      fontsize=10.5, color=INK)
-    page.insert_text((LEFT + 12, 526), 'Filenames are a convention, not the authority:', fontsize=10.5, color=INK)
-    page.insert_text((LEFT + 12, 544), 'the catalogue determines title, key, and inclusion status.',
+    page.insert_text((LEFT + 12, 458), 'Filenames are a convention, not the authority:', fontsize=10.5, color=INK)
+    page.insert_text((LEFT + 12, 476), 'the catalogue determines title, key, and inclusion status.',
                      fontsize=10.5, color=INK)
 
-    subsection(585, 'PROJECT REPOSITORY', [
+    subsection(518, 'PROJECT REPOSITORY', [
         'Source code and documentation are available on GitHub:',
     ])
     url_label = 'github.com/richardjpurcell/songbook-maker'
-    url_x, url_y, url_font = LEFT + 12, 633, 10.5
+    url_x, url_y, url_font = LEFT + 12, 566, 10.5
     page.insert_text((url_x, url_y), url_label, fontsize=url_font, color=LINK)
     url_width = pymupdf.get_text_length(url_label, fontsize=url_font)
     page.draw_line((url_x, url_y + 2.5), (url_x + url_width, url_y + 2.5),
@@ -572,8 +660,12 @@ def guide_page(doc, settings, toc_start):
     page.insert_link({'kind': pymupdf.LINK_URI,
                       'from': pymupdf.Rect(url_x - 3, url_y - 13, url_x + url_width + 3, url_y + 5),
                       'uri': REPOSITORY_URL})
-    page.insert_text((LEFT + 12, 655), 'Source PDFs and generated songbooks remain private and local.',
+    page.insert_text((LEFT + 12, 589), 'Source PDFs and generated songbooks remain private and local.',
                      fontsize=10, color=MUTED)
+
+    page.insert_text((LEFT + 12, 633),
+                     'See the Change Log after the Alphabetical Index for dated additions and removals.',
+                     fontsize=9, color=MUTED)
 
     key_label = 'Go to Key Contents'
     page.insert_text((LEFT, 690), key_label, fontsize=10, color=LINK)
@@ -584,10 +676,30 @@ def guide_page(doc, settings, toc_start):
     footer(page, len(doc) - 1, toc=True)
     return toc_rectangle, pymupdf.Rect(alpha_x - 3, 675, RIGHT + 2, 698)
 
-def build():
+def build(keep_version=None):
     keys, groups, warnings, total, excluded_files = load_entries()
     settings = load_publication_config()
-    state = prepare_publication_state(settings, groups)
+    history = read_history()
+    replacement_history = read_replacements()
+    log_events = sorted(history + [
+        {'date': event['date'], 'action': 'replaced', 'song_uid': event['song_uid'],
+         'title': event['title'], 'key': event['key']} for event in replacement_history
+    ], key=lambda event: event['date'])
+    # Date metadata is authoritative for chart headers. History provides a
+    # fallback for pre-migration catalogues and records actual add/remove actions.
+    added_dates = {}
+    for key in keys:
+        for item in groups[key]:
+            value = item.get('added_date', '')
+            if value:
+                try:
+                    added_dates[item['song_uid']] = dt.date.fromisoformat(value).isoformat()
+                except ValueError as exc:
+                    raise ValueError(f"Invalid added_date for {item['song_uid']}: {value!r}") from exc
+    for event in history:
+        if event['action'] == 'added':
+            added_dates.setdefault(event['song_uid'], event['date'])
+    state = prepare_publication_state(settings, groups, keep_version=keep_version)
     toc_pages = plan_toc(keys, groups)
     toc_start = FRONT_MATTER_PAGES
     doc = pymupdf.open()
@@ -647,7 +759,14 @@ def build():
                     if item['capo_fret'] and item['chord_shapes_key']:
                         header_left += (f"    |    {item['chord_shapes_key']} shapes, "
                                         f"Capo {item['capo_fret']}")
-                    heading(page, header_left)
+                    added_date = added_dates.get(item['song_uid'])
+                    date_text = ('Added ' + format_added_date(added_date)
+                                 if added_date else 'Added: not recorded')
+                    date_width = pymupdf.get_text_length(date_text, fontsize=9)
+                    heading(page, trim(header_left, RIGHT - LEFT - date_width - 16,
+                                       size=13, font='hebo'))
+                    page.insert_text((RIGHT - date_width, 53), date_text,
+                                     fontsize=9, color=MUTED)
                     page.insert_text((LEFT, 81), trim(item['title'], RIGHT-LEFT, 9), fontsize=9, color=MUTED)
                     if source is not None:
                         ink_fraction = source_page_ink_fraction(source[source_page])
@@ -688,6 +807,7 @@ def build():
     alpha_start = len(doc)
     alphabetical_pages = plan_alphabetical_index(all_items)
     alpha_links = 0
+    index_log_buttons = []
     for rows in alphabetical_pages:
         index_page_number = len(doc)
         page = doc.new_page(width=PAGE.width, height=PAGE.height)
@@ -715,7 +835,44 @@ def build():
                               'page': item['page'], 'to': pymupdf.Point(0, 0)})
             alpha_links += 1
         footer(page, index_page_number, alphabetical=True, toc_start=toc_start)
+        log_label = 'Change Log'
+        log_x = LEFT + 140
+        page.insert_text((log_x, 765), log_label, fontsize=9, color=LINK)
+        index_log_buttons.append((index_page_number,
+                                  pymupdf.Rect(log_x - 3, 749, log_x + 88, 775)))
     outline.append([1, 'Alphabetical Index', alpha_start + 1])
+
+    # Dated actions are a separate appendix after the alphabetical index.
+    # Only dated add/remove/replace actions enter the log, never baseline records.
+    history_start = len(doc)
+    history_pages = plan_history_pages(log_events)
+    for rows in history_pages:
+        number = len(doc)
+        page = doc.new_page(width=PAGE.width, height=PAGE.height)
+        heading(page, 'SONGBOOK - CHANGE LOG')
+        page.insert_text((LEFT, 104), 'Dated additions, removals and replacements',
+                         fontname='hebo', fontsize=14, color=INK)
+        page.insert_text((LEFT, 125),
+                         'Removed or replaced source PDFs are retained locally.',
+                         fontsize=9, color=MUTED)
+        if not rows:
+            page.insert_text((LEFT, 165), 'No dated additions, removals or replacements recorded yet.',
+                             fontsize=11, color=MUTED)
+        for event, y in rows:
+            day = format_added_date(event['date'])
+            operation = {'added': 'Added', 'removed': 'Removed', 'replaced': 'Replaced'}[event['action']]
+            title = f"{event['title']} ({event['key']})"
+            page.insert_text((LEFT, y), day, fontsize=9.5, color=MUTED)
+            page.insert_text((LEFT + 110, y), operation, fontsize=9.5, color=INK)
+            page.insert_text((LEFT + 182, y), trim(title, RIGHT - LEFT - 184, 9.5),
+                             fontsize=9.5, color=INK)
+        button = footer(page, number, toc_start=toc_start)
+        chart_alpha_buttons.append((number, button))
+    outline.append([1, 'Change Log', history_start + 1])
+    for index_page, rectangle in index_log_buttons:
+        doc[index_page].insert_link({'kind': pymupdf.LINK_GOTO,
+                                     'from': rectangle, 'page': history_start,
+                                     'to': pymupdf.Point(0, 0)})
     for page_number, rectangle in ((0, title_toc_button), (1, guide_toc_button)):
         doc[page_number].insert_link({'kind': pymupdf.LINK_GOTO, 'from': rectangle,
                                       'page': toc_start, 'to': pymupdf.Point(0, 0)})
@@ -748,6 +905,8 @@ def build():
         s['file'] for g in groups.values() for s in g if s['status'] == 'include'})
     unrepresented = [f for f in unlisted if f not in NON_SONG_PDFS and
                      f not in excluded_files]
+    retired_names = {event['old_source_pdf'] for event in replacement_history}
+    excluded_names = excluded_files - retired_names
     lines = [
         'SONGBOOK BUILD REPORT', '=====================',
         f'Catalogue entries: {total}',
@@ -765,10 +924,16 @@ def build():
         f'TOC pages: {len(toc_pages)}',
         f'Alphabetical index pages: {len(alphabetical_pages)}',
         f'Alphabetical index links: {alpha_links}',
+        f'Change log pages: {len(history_pages)}',
+        f'Recorded additions: {sum(e["action"] == "added" for e in history)}',
+        f'Recorded removals: {sum(e["action"] == "removed" for e in history)}',
+        f'Recorded replacements: {len(replacement_history)}',
+        f'Curated charts with unknown added date: {sum(not added_dates.get(s["song_uid"]) for s in all_items if s["status"] == "include" and not s.get("is_supplemental"))}',
         f'PDF pages: {sum(1 for _ in pymupdf.open(OUTPUT))}',
         f'Unrepresented individual PDFs: {len(unrepresented)}',
         f'Excluded duplicate PDFs: {len([f for f in unlisted if f in EXCLUDED_DUPLICATES.values()])}',
-        f'Intentionally excluded source PDFs: {len([f for f in unlisted if f in excluded_files])}',
+        f'Intentionally excluded source PDFs: {len([f for f in unlisted if f in excluded_names])}',
+        f'Retired/replaced source PDFs: {len([f for f in unlisted if f in retired_names])}',
         f'Excluded compilation/index PDFs: {len([f for f in NON_SONG_PDFS if (SHEETS / f).is_file()])}',
         f'Skipped blank source pages: {sum(s.startswith("SKIPPED") for s in page_audit)}',
         f'Sparse source pages kept for review: {sum(s.startswith("REVIEW sparse") for s in page_audit)}',
@@ -777,16 +942,24 @@ def build():
         '', 'PAGE LAYOUT AUDIT', '-----------------', *(page_audit or ['None']),
         '', 'WARNINGS', '--------', *(warnings or ['None']),
         '', 'INTENTIONALLY EXCLUDED SOURCE PDFs', '----------------------------------',
-        *(sorted(f for f in unlisted if f in excluded_files) or ['None']),
+        *(sorted(f for f in unlisted if f in excluded_names) or ['None']),
+        '', 'RETIRED SOURCE PDF FILES', '------------------------',
+        *(sorted(f for f in unlisted if f in retired_names) or ['None']),
         '', 'UNASSIGNED SOURCE PDFs', '----------------------',
         *(unrepresented or ['None']),
     ]
     REPORT.write_text('\n'.join(lines) + '\n', encoding='utf-8')
     persist_publication_state(state)
-    print('\n'.join(lines[:19]))
+    print('\n'.join(lines[:23]))
     print(f'Songbook: {OUTPUT}')
     print(f'Report: {REPORT}')
 
 
 if __name__ == '__main__':
-    build()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--keep-version', metavar='MAJOR.MINOR',
+                        help='After reviewed catalogue changes, rebuild under the exact '
+                             'previously recorded version. Refreshes the fingerprint and '
+                             'update date without increasing the revision.')
+    args = parser.parse_args()
+    build(keep_version=args.keep_version)

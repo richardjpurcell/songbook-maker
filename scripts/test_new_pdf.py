@@ -31,7 +31,7 @@ def main():
         (root/'data/metadata').mkdir(parents=True)
         (root/'data/song_sheets').mkdir(parents=True)
         (root/'output').mkdir()
-        for name in ('build_songbook.py','sync_catalogue.py'):
+        for name in ('build_songbook.py','sync_catalogue.py','song_replacements.py'):
             shutil.copy2(ROOT/'scripts'/name, root/'scripts'/name)
         fields = ['song_uid','id','key','position','toc_entry','title','artist','status',
                   'source_pdf','key_source','capo_fret','chord_shapes_key']

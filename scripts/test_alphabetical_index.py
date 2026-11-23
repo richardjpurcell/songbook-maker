@@ -45,7 +45,9 @@ def audit_sample(number=210):
         alpha = next(p - 1 for level, label, p in outlines if label == 'Alphabetical Index')
         assert len([x for x in outlines if x[0] == 2]) == number
         assert 'Songbook - alphabetical index'.lower() in doc[alpha].get_text().lower()
-        index_pages = range(alpha, len(doc))
+        log = next(p - 1 for level, label, p in outlines if label == 'Change Log')
+        index_pages = range(alpha, log)
+        assert log > alpha
         song_pages = [p - 1 for level, label, p in outlines if level == 2]
         toc_page = next(p - 1 for level, label, p in outlines if label == 'Table of Contents')
         assert toc_page == 2
@@ -59,7 +61,7 @@ def audit_sample(number=210):
             links = doc[p].get_links()
             assert any(link.get('page') == toc_page for link in links)
             index_targets.extend(link['page'] for link in links
-                                 if link['kind'] == pymupdf.LINK_GOTO and link.get('page') != toc_page)
+                                 if link['kind'] == pymupdf.LINK_GOTO and link.get('page') not in (toc_page, log))
         assert len(index_targets) == number
         assert set(index_targets) == set(song_pages)
         # Original by-key index has a shortcut to the appendix.
@@ -76,7 +78,7 @@ def audit_sample(number=210):
         report = (root / 'output/build_report.txt').read_text()
         assert f'Alphabetical index links: {number}' in report
         assert f'Included charts: {number}' in report
-        print(f'PASS: {number} alphabetical entries; {len(doc) - alpha} appendix pages; '
+        print(f'PASS: {number} alphabetical entries; {log - alpha} appendix pages; '
               f'{len(doc)} total pages; all destinations and return links valid')
         doc.close()
 

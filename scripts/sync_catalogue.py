@@ -17,6 +17,7 @@ from collections import Counter
 from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
+from song_replacements import load_replacements
 
 ROOT = Path(__file__).resolve().parents[1]
 SONGS = ROOT / "data/metadata/songs.csv"
@@ -90,6 +91,7 @@ def main():
     songs, fields = read_catalogue()
     files = sorted((p.name for p in PDF_DIR.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"), key=str.casefold)
     assigned = {r["source_pdf"].strip() for r in songs if r["source_pdf"].strip()}
+    assigned.update(r['old_source_pdf'] for r in load_replacements()[1])
     positions = Counter()
     used_ids = {r["id"].strip() for r in songs if r["id"].strip()}
     next_uid = max((int(r["song_uid"][1:]) for r in songs), default=0) + 1

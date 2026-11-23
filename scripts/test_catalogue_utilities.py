@@ -4,6 +4,7 @@ Creates temporary PDFs and CSV only. Never uses private song-sheet PDFs.
 Run: python scripts/test_catalogue_utilities.py
 """
 import csv
+import datetime as dt
 import hashlib
 import json
 import shutil
@@ -16,7 +17,8 @@ import pymupdf
 
 HERE = Path(__file__).resolve().parent
 FIELDS = ['song_uid', 'id', 'key', 'position', 'toc_entry', 'title', 'artist',
-          'status', 'source_pdf', 'key_source', 'capo_fret', 'chord_shapes_key']
+          'status', 'source_pdf', 'key_source', 'capo_fret', 'chord_shapes_key',
+          'added_date']
 
 
 def make_pdf(path, phrase):
@@ -45,7 +47,7 @@ def exercise():
         root = Path(directory)
         for folder in ['scripts', 'data/metadata', 'data/song_sheets', 'output', 'config']:
             (root / folder).mkdir(parents=True)
-        for script in ['add_song.py', 'remove_song.py', 'song_catalogue.py', 'build_songbook.py', 'sync_catalogue.py']:
+        for script in ['add_song.py', 'remove_song.py', 'song_catalogue.py', 'build_songbook.py', 'sync_catalogue.py', 'song_replacements.py']:
             shutil.copyfile(HERE / script, root / 'scripts' / script)
         shutil.copyfile(HERE.parent / 'config/songbook.json', root / 'config/songbook.json')
         sheets = root / 'data/song_sheets'
@@ -94,6 +96,11 @@ def exercise():
         assert added['song_uid'] == 'S00291' and added['status'] == 'include'
         assert added['source_pdf'] == "O'Brien's Tune_G.pdf"
         assert added['position'] == '6' and added['artist'] == "O'Brien"
+        assert added['added_date'] == dt.date.today().isoformat()
+        history_file = root / 'data/metadata/song_history.csv'
+        assert [r['action'] for r in read_records(history_file)] == ['added']
+        assert read_records(history_file)[0]['song_uid'] == 'S00291'
+        assert read_records(history_file)[0]['date'] == added['added_date']
         assert csv_path.read_bytes().startswith(b'\xef\xbb\xbf')
         assert b'\r\n' in csv_path.read_bytes()
         backup = list((root / 'output/backups').glob('songs_before_add_song_*.csv'))
@@ -131,6 +138,8 @@ def exercise():
         final = read_records(csv_path)
         assert final[:-1] == rows
         assert final[-1] == dict(added, status='exclude')
+        assert [r['action'] for r in read_records(history_file)] == ['added', 'removed']
+        assert len(list((root / 'output/backups').glob('song_history_before_remove_song_*.csv'))) == 1
         removed_audit = list((root / 'output').glob('remove_song_*.json'))
         removed_backup = list((root / 'output/backups').glob('songs_before_remove_song_*.csv'))
         assert len(removed_audit) == len(removed_backup) == 1
@@ -149,6 +158,8 @@ def exercise():
             for marker in ('APOSTROPHE-SYNTHETIC', 'OLD-DUPLICATE-SYNTHETIC', 'EXCLUDED-SYNTHETIC'):
                 assert marker not in text
             assert len([1 for level, _, _ in book.get_toc() if level == 2]) == 3
+            log = next(pg - 1 for level, name, pg in book.get_toc() if name == 'Change Log')
+            assert 'Added' in book[log].get_text() and 'Removed' in book[log].get_text()
         report = (root / 'output/build_report.txt').read_text()
         assert 'Curated charts: 1' in report
         assert 'Unreviewed PDFs included: 2' in report
