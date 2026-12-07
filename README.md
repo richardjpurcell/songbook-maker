@@ -136,7 +136,11 @@ If `git ls-files '*.pdf'` prints any filenames, stop and investigate before comm
 ## Replace an existing arrangement with an updated source PDF
 
 For a revised chart that replaces an existing arrangement, retain its permanent
-`song_uid`, key, catalogue position and original `added_date`. Put the replacement
+`song_uid`, key, catalogue position and original `added_date` in the catalogue
+for historical provenance. The **chart header displays the date of its most
+recent replacement** as `Replaced Mon DD, YYYY`, drawn from the dated replacement
+register. Charts never replaced continue to display `Added Mon DD, YYYY`.
+Put the replacement
 PDF in `data/song_sheets/` and preview before applying:
 
 ```bash
@@ -151,7 +155,9 @@ appropriate. `--apply` updates the catalogue source filename and writes
 backups, an audit, and a dated record to `data/metadata/song_replacements.csv`.
 Both PDFs remain local and unchanged. The retired filename is excluded from
 Unreviewed PDFs and future catalogue synchronization. The PDF **Change Log**
-shows a `Replaced` event; the original song's `Added` date is preserved.
+shows a `Replaced` event with its action date. The original song's `added_date`
+remains available as historical metadata, but is not used as the displayed date
+of a replacement chart.
 
 The replacement register and `song_history.csv` are **metadata**, not PDFs; both
 should be committed along with catalogue changes after inspection. Never commit

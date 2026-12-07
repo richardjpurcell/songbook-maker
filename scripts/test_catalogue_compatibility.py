@@ -37,6 +37,14 @@ def exercise():
         config = ROOT / 'config/songbook.json'
         if config.is_file():
             shutil.copyfile(config, root / 'config/songbook.json')
+        source_selections = ROOT / 'data/metadata/song_page_selections.csv'
+        selected_page_counts = {}
+        if source_selections.exists():
+            shutil.copyfile(source_selections, root / 'data/metadata/song_page_selections.csv')
+            with source_selections.open(newline='', encoding='utf-8-sig') as stream:
+                for entry in csv.DictReader(stream):
+                    chosen = [int(num) for num in entry['source_pages'].split(';')]
+                    selected_page_counts[entry['source_pdf']] = max(chosen)
         filenames = {r['source_pdf'] for r in rows if r['status'].strip() == 'include'}
         filenames.add('Stand My Ground.pdf')  # original Step 73 guard
         if replacements.exists():
@@ -46,7 +54,8 @@ def exercise():
             if not name:
                 continue
             with pymupdf.open() as pdf:
-                pdf.new_page().insert_text((90, 150), 'SYNTHETIC-COMPATIBILITY-CHART')
+                for number in range(selected_page_counts.get(name, 1)):
+                    pdf.new_page().insert_text((90, 150), f'SYNTHETIC-COMPATIBILITY-CHART {number+1}')
                 pdf.save(root / 'data/song_sheets' / name)
         result = subprocess.run([sys.executable, 'scripts/build_songbook.py'],
                                 cwd=root, capture_output=True, text=True)

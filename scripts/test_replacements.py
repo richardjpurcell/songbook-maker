@@ -118,9 +118,10 @@ def run():
             toc = book.get_toc()
             log_page = next(p-1 for _, name, p in toc if name == 'Change Log')
             assert book[log_page].get_text().count('Replaced') == 3
-            assert all('Added Nov 16, 2026' in book[p-1].get_text()
-                       for level, _, p in toc if level == 2 and p > 0 and
-                       'Synthetic song' in _)
+            assert all('Replaced ' + dt.date.today().strftime('%b %d, %Y')
+                       in book[p-1].get_text()
+                       for level, name, p in toc if level == 2 and p > 0 and
+                       'Synthetic song' in name)
             assert len([1 for level, _, _ in toc if level == 2]) == 5
             for page in book:
                 for link in page.get_links():
@@ -128,7 +129,7 @@ def run():
                         assert 0 <= link['page'] < len(book)
         for name, digest in source_hashes.items():
             assert hashlib.sha256((root / 'data/song_sheets' / name).read_bytes()).hexdigest() == digest
-    print('PASS: three audited replacements, preserved UIDs/added dates, retired sources,')
+    print('PASS: three audited replacements, stable UIDs/historical dates, current replacement header dates, retired sources,')
     print('      no duplicate Unreviewed charts, log/navigation, and original PDF privacy')
 
 

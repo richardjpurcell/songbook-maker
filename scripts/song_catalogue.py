@@ -90,7 +90,7 @@ def load_history():
         rows = list(reader)
     for row in rows:
         if (set(row) != set(HISTORY_FIELDS) or any(v is None for v in row.values()) or
-                row['action'] not in ('added', 'removed') or
+                row['action'] not in ('added', 'removed', 'version_removed') or
                 not UID_PATTERN.fullmatch(row['song_uid'])):
             raise ValueError('Invalid song history record')
         try:

@@ -26,6 +26,7 @@ CONFIG = ROOT / 'config' / 'songbook.json'
 PUBLICATION_STATE = ROOT / 'output' / 'publication_state.json'
 HISTORY = ROOT / 'data' / 'metadata' / 'song_history.csv'
 REPLACEMENTS = ROOT / 'data' / 'metadata' / 'song_replacements.csv'
+PAGE_SELECTIONS = ROOT / 'data' / 'metadata' / 'song_page_selections.csv'
 FRONT_MATTER_PAGES = 2
 DEFAULT_TITLE = 'Jubilee Road Songbook'
 REPOSITORY_URL = 'https://github.com/richardjpurcell/songbook-maker'
@@ -228,6 +229,38 @@ def footer(page, index, toc=False, alphabetical=False, toc_start=FRONT_MATTER_PA
     return None
 
 
+def read_page_selections():
+    """Source-page choices are 1-based in metadata, never edits to source PDFs.
+
+    Only explicitly identified versions are omitted from the published book.
+    """
+    if not PAGE_SELECTIONS.exists():
+        return {}
+    if PAGE_SELECTIONS.is_symlink() or not PAGE_SELECTIONS.is_file():
+        raise ValueError('Expected a regular song_page_selections.csv')
+    fields = ['song_uid', 'source_pdf', 'source_pages']
+    with PAGE_SELECTIONS.open(newline='', encoding='utf-8-sig') as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames != fields:
+            raise ValueError('Invalid song_page_selections.csv header')
+        entries = list(reader)
+    result = {}
+    for row in entries:
+        uid, filename, description = ((row.get(k, '') or '').strip() for k in fields)
+        if not re.fullmatch(r'S\d{5,}', uid) or uid in result:
+            raise ValueError(f'Invalid or duplicate page-selection UID: {uid!r}')
+        if not filename or Path(filename).name != filename or Path(filename).suffix.lower() != '.pdf':
+            raise ValueError(f'Invalid page-selection filename: {filename!r}')
+        numbers = description.split(';')
+        if not numbers or any(not re.fullmatch(r'[1-9]\d*', n) for n in numbers):
+            raise ValueError(f'Invalid 1-based page selection: {description!r}')
+        indices = tuple(int(n) - 1 for n in numbers)
+        if tuple(sorted(set(indices))) != indices:
+            raise ValueError(f'Source pages must be unique and ascending: {description!r}')
+        result[uid] = (filename, indices)
+    return result
+
+
 def load_entries():
     with CATALOGUE.open(newline='', encoding='utf-8-sig') as handle:
         reader = csv.DictReader(handle)
@@ -251,6 +284,8 @@ def load_entries():
         if not (SHEETS / expected_pdf).is_file():
             raise ValueError(f'Excluded duplicate source missing: {expected_pdf}')
 
+    page_selections = read_page_selections()
+    selections_seen = set()
     replacements = read_replacements()
     retired_files = {event['old_source_pdf'] for event in replacements}
     # Excluded and retired source files never fall back into Unreviewed.
@@ -271,6 +306,11 @@ def load_entries():
         filename = (row.get('source_pdf') or '').strip()
         ident = (row.get('id') or f'row {n}').strip()
         uid = row['song_uid'].strip()
+        if uid in page_selections:
+            expected_file, _ = page_selections[uid]
+            if status != 'include' or filename != expected_file:
+                raise ValueError(f'Page selection for {uid} requires included source {expected_file!r}')
+            selections_seen.add(uid)
         if status not in ('include', 'placeholder', 'review', 'exclude'):
             warnings.append(f'{ident}: unrecognized status {status!r}; omitted')
             continue
@@ -297,6 +337,10 @@ def load_entries():
                 'capo_fret': capo, 'chord_shapes_key': shapes,
                 'added_date': (row.get('added_date') or '').strip()}
         if status == 'include':
+            # Explicit page choices are editorial decisions. A missing source
+            # must abort, not silently become a placeholder or Unreviewed PDF.
+            if uid in page_selections and (not filename or not (SHEETS / filename).is_file()):
+                raise ValueError(f'Selected chart source missing for {uid}: {filename!r}')
             if not filename:
                 item['status'] = 'placeholder'
                 warnings.append(f'{ident}: included song lacks source_pdf; blank page created')
@@ -311,12 +355,24 @@ def load_entries():
                     with pymupdf.open(SHEETS / filename) as test:
                         if not test.page_count:
                             raise ValueError('zero pages')
-                        item['page_count'] = test.page_count
+                        if uid in page_selections:
+                            source_indices = page_selections[uid][1]
+                            if any(i >= test.page_count for i in source_indices):
+                                raise ValueError(f'Source page selection exceeds file pages for {uid}')
+                            item['page_count'] = len(source_indices)
+                        else:
+                            item['page_count'] = test.page_count
                     used[filename] += 1
                 except Exception as exc:
+                    if uid in page_selections:
+                        raise ValueError(f'Invalid selected source pages for {uid}: {exc}') from exc
                     item['status'] = 'placeholder'
                     warnings.append(f'{ident}: unreadable PDF {filename!r} ({exc}); blank page created')
         selected.append(item)
+
+    if selections_seen != set(page_selections):
+        raise ValueError('Page selections refer to missing catalogue UID(s): ' +
+                         ', '.join(sorted(set(page_selections) - selections_seen)))
 
     # Keep unassigned and review-held sources visible, except when a catalogue
     # record explicitly marks that source PDF excluded. Never resurrect an
@@ -352,7 +408,8 @@ def load_entries():
     # Display IDs are generated from the selected songs, never from legacy IDs.
     # Order key sections alphabetically (A, Am, B, Bm, ...), independent of
     # historical catalogue row order. Unknown and Unreviewed PDFs stay last.
-    # Within a key, existing catalogue positions still determine song order.
+    # Assign display IDs from historical catalogue positions BEFORE title sorting.
+    # Their labels on chart pages therefore do not change when TOC order changes.
     keys = (sorted((key for key in keys if key not in ('Unknown', SUPPLEMENT_KEY)),
                    key=str.casefold)
             + (['Unknown'] if 'Unknown' in keys else [])
@@ -361,8 +418,7 @@ def load_entries():
     for item in selected:
         groups[item['key']].append(item)
     for key, group in groups.items():
-        # Positions established by the original TOC remain in order; newly
-        # appended records follow them in their CSV order.
+        # First recover stable printed IDs from historical positions.
         def order(item):
             try:
                 return (int(item['position']), item['row_index'])
@@ -372,6 +428,8 @@ def load_entries():
         for number, item in enumerate(group, 1):
             prefix = 'R' if key == SUPPLEMENT_KEY else ('U' if key == 'Unknown' else key)
             item['display_id'] = f'{prefix}{number:03d}'
+        # Only the presentation order changes; permanent UIDs and printed IDs stay.
+        group.sort(key=alphabetical_sort_key)
     for filename, count in used.items():
         if count > 1:
             warnings.append(f'PDF used {count} times: {filename}')
@@ -423,7 +481,7 @@ def read_history():
     for event in events:
         if (set(event) != {'date', 'action', 'song_uid', 'title', 'key'} or
                 any(v is None for v in event.values()) or
-                event['action'] not in ('added', 'removed') or
+                event['action'] not in ('added', 'removed', 'version_removed') or
                 not re.fullmatch(r'S\d{5,}', event['song_uid'])):
             raise ValueError('Invalid song history event')
         dt.date.fromisoformat(event['date'])
@@ -530,6 +588,7 @@ def prepare_publication_state(settings, groups, keep_version=None):
                         ('catalogue', CATALOGUE.read_bytes()),
                         ('history', HISTORY.read_bytes() if HISTORY.exists() else b''),
                         ('replacements', REPLACEMENTS.read_bytes() if REPLACEMENTS.exists() else b''),
+                        ('page_selections', PAGE_SELECTIONS.read_bytes() if PAGE_SELECTIONS.exists() else b''),
                         ('config', CONFIG.read_bytes() if CONFIG.exists() else b'')):
         digest.update(label.encode() + b'\0' + len(data).to_bytes(8, 'big') + data)
     files = sorted({s['file'] for items in groups.values() for s in items
@@ -681,6 +740,7 @@ def build(keep_version=None):
     settings = load_publication_config()
     history = read_history()
     replacement_history = read_replacements()
+    page_selections = read_page_selections()
     log_events = sorted(history + [
         {'date': event['date'], 'action': 'replaced', 'song_uid': event['song_uid'],
          'title': event['title'], 'key': event['key']} for event in replacement_history
@@ -699,6 +759,14 @@ def build(keep_version=None):
     for event in history:
         if event['action'] == 'added':
             added_dates.setdefault(event['song_uid'], event['date'])
+    # A chart is dated by the version actually being printed. Keep the original
+    # addition date in songs.csv for provenance, but show the most recent
+    # applicable replacement date from the append-only replacement register.
+    # Matching new_source_pdf avoids attaching a stale replacement event to a
+    # different source, and supports repeated replacements under the same UID.
+    latest_replacements = {}
+    for event in replacement_history:
+        latest_replacements[event['song_uid']] = event
     state = prepare_publication_state(settings, groups, keep_version=keep_version)
     toc_pages = plan_toc(keys, groups)
     toc_start = FRONT_MATTER_PAGES
@@ -719,7 +787,7 @@ def build(keep_version=None):
                 page.insert_text((LEFT, y), printable(object_ if object_ == SUPPLEMENT_KEY else f'KEY: {object_}'), fontname='hebo', fontsize=12, color=INK)
             else:
                 item = object_
-                label = f"{item['display_id']}   {item['title']}"
+                label = item['title']
                 page.insert_text((LEFT + 12, y), trim(label, 430, 10.5), fontsize=10.5, color=LINK)
                 pending_links.append((page_number, pymupdf.Rect(LEFT + 8, y-13, RIGHT, y+5), item))
         footer(page, page_number, toc=True)
@@ -749,6 +817,16 @@ def build(keep_version=None):
             try:
                 if source is not None:
                     source_pages = inspect_source_pages(source, item['file'], page_audit)
+                    if item['song_uid'] in page_selections:
+                        allowed = set(page_selections[item['song_uid']][1])
+                        if not allowed.issubset(source_pages):
+                            raise ValueError(f'Selected source page is blank or missing: {item["song_uid"]}')
+                        for removed in source_pages:
+                            if removed not in allowed:
+                                page_audit.append(
+                                    f'OMITTED retired chart version: {item["file"]} | '
+                                    f'source page {removed + 1} | {item["song_uid"]}')
+                        source_pages = [n for n in source_pages if n in allowed]
                 else:
                     source_pages = [0]
                 for source_page in source_pages:
@@ -759,9 +837,13 @@ def build(keep_version=None):
                     if item['capo_fret'] and item['chord_shapes_key']:
                         header_left += (f"    |    {item['chord_shapes_key']} shapes, "
                                         f"Capo {item['capo_fret']}")
-                    added_date = added_dates.get(item['song_uid'])
-                    date_text = ('Added ' + format_added_date(added_date)
-                                 if added_date else 'Added: not recorded')
+                    replacement = latest_replacements.get(item['song_uid'])
+                    if replacement and replacement['new_source_pdf'] == item['file']:
+                        date_text = 'Replaced ' + format_added_date(replacement['date'])
+                    else:
+                        added_date = added_dates.get(item['song_uid'])
+                        date_text = ('Added ' + format_added_date(added_date)
+                                     if added_date else 'Added: not recorded')
                     date_width = pymupdf.get_text_length(date_text, fontsize=9)
                     heading(page, trim(header_left, RIGHT - LEFT - date_width - 16,
                                        size=13, font='hebo'))
@@ -860,11 +942,12 @@ def build(keep_version=None):
                              fontsize=11, color=MUTED)
         for event, y in rows:
             day = format_added_date(event['date'])
-            operation = {'added': 'Added', 'removed': 'Removed', 'replaced': 'Replaced'}[event['action']]
+            operation = {'added': 'Added', 'removed': 'Removed', 'replaced': 'Replaced',
+                         'version_removed': 'Version removed'}[event['action']]
             title = f"{event['title']} ({event['key']})"
             page.insert_text((LEFT, y), day, fontsize=9.5, color=MUTED)
             page.insert_text((LEFT + 110, y), operation, fontsize=9.5, color=INK)
-            page.insert_text((LEFT + 182, y), trim(title, RIGHT - LEFT - 184, 9.5),
+            page.insert_text((LEFT + 205, y), trim(title, RIGHT - LEFT - 207, 9.5),
                              fontsize=9.5, color=INK)
         button = footer(page, number, toc_start=toc_start)
         chart_alpha_buttons.append((number, button))
@@ -927,6 +1010,7 @@ def build(keep_version=None):
         f'Change log pages: {len(history_pages)}',
         f'Recorded additions: {sum(e["action"] == "added" for e in history)}',
         f'Recorded removals: {sum(e["action"] == "removed" for e in history)}',
+        f'Recorded chart-version removals: {sum(e["action"] == "version_removed" for e in history)}',
         f'Recorded replacements: {len(replacement_history)}',
         f'Curated charts with unknown added date: {sum(not added_dates.get(s["song_uid"]) for s in all_items if s["status"] == "include" and not s.get("is_supplemental"))}',
         f'PDF pages: {sum(1 for _ in pymupdf.open(OUTPUT))}',

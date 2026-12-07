@@ -29,13 +29,13 @@ def test():
         rows = []
         for index, key in enumerate(reversed(KEYS), 1):
             filename = f'chart_{index:02d}.pdf'
-            title = 'A later arrangement' if key == 'A' else f'{key} chart'
+            title = 'The Zebra' if key == 'A' else f'{key} chart'
             rows.append({'song_uid': f'S{index:05d}', 'key': key,
                          'title': title, 'status': 'include',
                          'source_pdf': filename, 'position': '9' if key == 'A' else '1'})
             make_pdf(root / 'data/song_sheets' / filename, f'SYNTHETIC:{key}')
-        rows.append({'song_uid': 'S00015', 'key': 'A', 'title': 'A earlier arrangement',
-                     'status': 'include', 'source_pdf': 'A_early.pdf', 'position': '2'})
+        rows.append({'song_uid': 'S00015', 'key': 'A', 'title': 'Mule Skinner Blues',
+                     'status': 'include', 'source_pdf': 'A_early.pdf', 'position': '10'})
         make_pdf(root / 'data/song_sheets/A_early.pdf', 'SYNTHETIC:A-EARLY')
         make_pdf(root / 'data/song_sheets/unlisted.pdf', 'SYNTHETIC:UNREVIEWED')
         with (root / 'data/metadata/songs.csv').open('w', newline='') as handle:
@@ -55,7 +55,11 @@ def test():
             contents = '\n'.join(pdf[p].get_text() for p in toc_pages)
             assert re.findall(r'^KEY:\s*(\S+)\s*$', contents, re.M) == KEYS
             assert contents.index('KEY: Unknown') < contents.index('Unreviewed PDFs')
-            assert contents.index('A001   A earlier arrangement') < contents.index('A002   A later arrangement')
+            assert contents.index('Mule Skinner Blues') < contents.index('The Zebra')
+            assert 'A001   The Zebra' not in contents and 'A002   Mule Skinner Blues' not in contents
+            # Printed IDs are assigned from pre-existing positions, not title-sorted order.
+            assert 'A002' in pdf[chart_pages[0]].get_text() and 'Mule Skinner Blues' in pdf[chart_pages[0]].get_text()
+            assert 'A001' in pdf[chart_pages[1]].get_text() and 'The Zebra' in pdf[chart_pages[1]].get_text()
             alpha = next(page - 1 for level, title, page in outline if title == 'Alphabetical Index')
             starts = set(chart_pages)
             for pages in (toc_pages, range(alpha, len(pdf))):
@@ -68,7 +72,7 @@ def test():
             assert 'SYNTHETIC:A-EARLY' in pdf[chart_pages[0]].get_text()
         report = (root / 'output/build_report.txt').read_text()
         assert 'Unreviewed PDFs included: 1' in report
-    print('PASS: alphabetically ordered keys, Unknown and Unreviewed last; catalogue positions retained')
+    print('PASS: alphabetical keys and titles, stable printed IDs, Unknown and Unreviewed last')
     print('PASS: all TOC/appendix destinations, chart return links and bookmarks; synthetic PDFs only')
 
 

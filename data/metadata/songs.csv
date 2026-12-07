@@ -2,7 +2,7 @@ song_uid,id,key,position,toc_entry,title,artist,status,source_pdf,key_source,cap
 S00001,G001,G,1,Are You Making Any Money (Mollie Weaver),Are You Making Any Money (Mollie Weaver),,include,Are You Making Any Money (in G).pdf,original_toc,,,2026-11-16
 S00002,G002,Em,2,Autumn Leaves. (Eric Clapton; Yves Montand),Autumn Leaves. (Eric Clapton; Yves Montand),,include,Autumn Leaves (Uytae arr).pdf,reviewed_chart_harmony_step52,,,2026-11-16
 S00003,G003,G,3,Big Rock Candy Mountain  (Norman Blake),Big Rock Candy Mountain  (Norman Blake),,include,BIG ROCK-3.pdf,original_toc,,,2026-11-16
-S00004,G004,G,4,Clay Pigeons (John Prine),Clay Pigeons (John Prine),,include,Clay Pigeons.pdf,original_toc,,,2026-11-16
+S00004,G004,G,4,Clay Pigeons (Blaze Foley),Clay Pigeons (Blaze Foley),Blaze Foley,include,Clay Pigeons - G - Blaze Foley.pdf,original_toc,,,2026-11-16
 S00005,G005,G,5,Clocks and Spoons (John Prine),Clocks and Spoons (John Prine),,include,Clocks and Spoons (Prine).pdf,original_toc,,,2026-11-16
 S00006,G006,G,6,Cloud Song [our own Jamie Simpson!],Cloud Song [our own Jamie Simpson!],,include,Cloud Song (Jamie).pdf,original_toc,,,2026-11-16
 S00007,G007,G,7,Compadres in the Old Sierra Madre (The Waybacks),Compadres in the Old Sierra Madre (The Waybacks),,include,Compadres.pdf,original_toc,,,2026-11-16
@@ -159,7 +159,7 @@ S00157,A032,D,32,Pancho and Lefty (Townes van Zandt; Willie Nelson),Pancho and L
 S00158,A033,A,33,Pizzirico (Mavericks),Pizzirico (Mavericks),,include,Pizziricco.pdf,chart_reviewed,,,2026-11-16
 S00159,A034,D,34,Put Me On The Trail To Carolina  (Delmore Bros.; Louvin Bros.),Put Me On The Trail To Carolina  (Delmore Bros.; Louvin Bros.),,include,Put Me on the Trail to Carolina (Delmore Bros) in D.pdf,chart_reviewed,,,2026-11-16
 S00160,A035,F,35,Ragpicker’s Dream  (Mark Knopfler),Ragpicker’s Dream  (Mark Knopfler),,include,Ragpickers Dream (in F).pdf,chart_reviewed,,,2026-11-16
-S00161,A036,A,36,Return of the Grievous Angel  (Gram Parsons),Return of the Grievous Angel  (Gram Parsons),,include,Return of the Grievous Angel-c.pdf,chart_reviewed,,,2026-11-16
+S00161,A036,A,36,Return of the Grievous Angel (Gram Parsons),Return of the Grievous Angel (Gram Parsons),Gram Parsons,include,Return of the Grievous Angel - A - Gram Parsons.pdf,chart_reviewed,,,2026-11-16
 S00162,A037,A,37,The Roswell Incident  (Suzanne McDermott),The Roswell Incident  (Suzanne McDermott),,include,Roswell Incident.pdf,chart_reviewed,,,2026-11-16
 S00163,A038,A,38,Sailing to Philadelphia  (Mark Knopfler [Live version from Privateering]),Sailing to Philadelphia  (Mark Knopfler [Live version from Privateering]),,include,Sailing to Philadelphia (Knopfler) - in A.pdf,chart_reviewed,,,2026-11-16
 S00164,A039,D,39,Sam Stone (John Prine),Sam Stone (John Prine),,include,Sam Stone-c.pdf,chart_reviewed,,,2026-11-16
@@ -325,3 +325,7 @@ S00323,,D,115,"Caroline (Old Crow Medicine Show, v2)","Caroline (Old Crow Medici
 S00324,,G,109,In Hell I'll Be in Good Company (G arrangement),In Hell I'll Be in Good Company (G arrangement),The Dead South,include,In Hell Ill be in Good Company - Dead South - G.pdf,manual_add,,,2026-11-23
 S00325,,G,110,Dear Someone,Dear Someone,Gillian Welch,include,Dear Someone.pdf,manual_add,,,2026-11-23
 S00326,,G,111,45 Years,45 Years,Stan Rogers,include,45 Years.pdf,manual_add,,,2026-11-23
+S00327,,G,112,Midnight Special,Midnight Special,Traditional,include,Midnight_Special_G.pdf,manual_add,,,2026-12-07
+S00328,,D,116,The Werewolf (Michael Hurley),The Werewolf (Michael Hurley),Michael Hurley,include,The Werewolf - Michael Hurley - D.pdf,manual_add,,,2026-12-07
+S00329,,D,117,The Slurf Song (Michael Hurley),The Slurf Song (Michael Hurley),Michael Hurley,include,The Slurf Song  - Michael Hurley - D-3.pdf,manual_add,,,2026-12-07
+S00330,,D,118,The Hog of the Forsaken (Michael Hurley),The Hog of the Forsaken (Michael Hurley),Michael Hurley,include,The Hog of the Forsaken - Michael Hurley - D.pdf,manual_add,,,2026-12-07

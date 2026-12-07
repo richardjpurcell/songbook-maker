@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Safely swap the source PDF for an existing arrangement, preserving its UID.
 
-Only positively identical extractable chart text is accepted. A timestamped
-replacement record keeps the retired PDF out of future generated books.
+Identical text is required by default. A separately reviewed, reasoned override
+can replace a revised chart; the audit records both fingerprints and the reason.
+A timestamped replacement record retires the previous PDF from future books.
 
 Usage:
     python scripts/replace_song.py --uid S00023 --pdf 'New Chart.pdf' --check
@@ -35,7 +36,7 @@ def fingerprint(path):
         return hashlib.sha256(normalized.encode('utf-8')).hexdigest(), source.page_count
 
 
-def prepare(uid, filename):
+def prepare(uid, filename, *, reviewed_different=False, reason='', title=None, artist=None):
     if not UID_PATTERN.fullmatch(uid):
         raise ValueError('Use a permanent UID such as S00023, not a display ID')
     before, fields, rows = load_catalogue()
@@ -60,11 +61,29 @@ def prepare(uid, filename):
         raise ValueError('Replacement PDF already appears in replacement history')
     old_fp, old_count = fingerprint(old_path)
     new_fp, new_count = fingerprint(new_path)
-    if old_fp != new_fp:
-        raise ValueError('PDF text differs: not a confirmed content replacement')
+    match = old_fp == new_fp
+    if not match and not reviewed_different:
+        raise ValueError('PDF text differs: use --reviewed-different with a documented --reason')
+    if not match and (len(reason.strip()) < 12 or '\n' in reason or '\r' in reason):
+        raise ValueError('A reviewed-different replacement requires a one-line reason (at least 12 characters)')
+    if title is not None and (not title.strip() or '\n' in title or '\r' in title):
+        raise ValueError('Replacement title must be a nonempty single line')
+    if artist is not None and ('\n' in artist or '\r' in artist):
+        raise ValueError('Replacement artist must be a single line')
     original = dict(row)
     row['source_pdf'] = filename
-    return before, fields, rows, original, replaced_before, replacements, old_count, new_count
+    if title is not None:
+        row['title'] = title.strip()
+        if 'toc_entry' in fields:
+            row['toc_entry'] = title.strip()
+    if artist is not None and 'artist' in fields:
+        row['artist'] = artist.strip()
+    review = {'content_equal': match, 'old_text_sha256': old_fp,
+              'new_text_sha256': new_fp,
+              'reviewed_different': bool(reviewed_different and not match),
+              'reason': reason.strip() if not match else ''}
+    return (before, fields, rows, original, replaced_before, replacements,
+            old_count, new_count, review)
 
 
 def stage_bytes(path, payload, prefix):
@@ -78,7 +97,7 @@ def stage_bytes(path, payload, prefix):
 
 
 def apply(prepared):
-    before, fields, rows, original, prev_reg, replacements, old_count, new_count = prepared
+    before, fields, rows, original, prev_reg, replacements, old_count, new_count, review = prepared
     date = dt.datetime.now().astimezone()
     stamp = date.strftime('%Y%m%d_%H%M%S_%f')
     updated = encode_catalogue(before, fields, rows)
@@ -86,7 +105,7 @@ def apply(prepared):
         raise ValueError('Nothing to replace')
     updated_row = next(row for row in rows if row['song_uid'] == original['song_uid'])
     event = {'date': date.date().isoformat(), 'song_uid': original['song_uid'],
-             'title': original['title'], 'key': original['key'],
+             'title': updated_row['title'], 'key': original['key'],
              'old_source_pdf': original['source_pdf'], 'new_source_pdf': updated_row['source_pdf']}
     next_registry = encode_replacements(prev_reg, replacements + [event])
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -96,7 +115,7 @@ def apply(prepared):
     old_reg_backup = backups / f'song_replacements_before_replace_song_{stamp}.csv'
     audit_path = OUTPUT / f'replace_song_{stamp}.json'
     audit = {'action': 'replace_song', 'timestamp': date.isoformat(timespec='seconds'),
-             'change': event, 'old_source_pdf_pages': old_count,
+             'change': event, 'content_review': review, 'old_source_pdf_pages': old_count,
              'new_source_pdf_pages': new_count, 'catalogue_records_after': len(rows),
              'catalogue_backup': str(old_csv_backup),
              'replacement_register_backup': str(old_reg_backup) if prev_reg else None,
@@ -149,12 +168,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--uid', required=True, help='Permanent song UID')
     parser.add_argument('--pdf', required=True, help='Exact replacement PDF basename')
+    parser.add_argument('--reviewed-different', action='store_true',
+                        help='Allow changed musical text only with an explicit review reason')
+    parser.add_argument('--reason', default='', help='Why this changed chart was reviewed and accepted')
+    parser.add_argument('--title', help='Revised title for the same permanent song UID')
+    parser.add_argument('--artist', help='Revised artist attribution')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     try:
-        prepared = prepare(args.uid.strip(), args.pdf)
+        prepared = prepare(args.uid.strip(), args.pdf,
+                           reviewed_different=args.reviewed_different,
+                           reason=args.reason, title=args.title, artist=args.artist)
     except Exception as exc:
         parser.error(f'Validation failed; no changes made: {exc}')
     old_row = prepared[3]
@@ -162,8 +188,16 @@ def main():
     print(f"UID: {old_row['song_uid']} | {old_row['title']} | key {old_row['key']}")
     print(f"Old source (retained locally): {old_row['source_pdf']} ({prepared[6]} pages)")
     print(f'New source: {args.pdf} ({prepared[7]} pages)')
-    print(f"Original date added retained: {old_row.get('added_date') or '(not recorded)'}")
-    print('Verified identical extractable chart text; original UID, key, position and title unchanged.')
+    print(f"Historical addition date: {old_row.get('added_date') or '(not recorded)'}")
+    print('Replacement date: date of --apply; displayed on the replacement chart.')
+    if prepared[8]['content_equal']:
+        print('Verified identical extractable chart text.')
+    else:
+        print('REVIEWED DIFFERENT CHART: extractable text differs.')
+        print('Review reason:', prepared[8]['reason'])
+    print('Permanent UID, key and position preserved; original addition date retained for provenance.')
+    if args.title is not None:
+        print('Revised catalogue title:', args.title)
     if args.check:
         print('PREVIEW ONLY: no files changed.')
         return
